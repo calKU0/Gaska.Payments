@@ -252,7 +252,8 @@ public sealed partial class CardPipeline(
                 continue;
             }
 
-            var (document, note) = Pick(transaction, documents.GetValueOrDefault(transaction.Number) ?? [], window);
+            var candidates = documents.Where(d => CardPaymentNote.Parse(d.Note)?.Names(transaction) == true).ToList();
+            var (document, note) = Pick(transaction, candidates, window);
 
             var entry = new CardEntry(
                 StableId("POLCARD", transaction.Point, transaction.Number, transaction.Date),
@@ -349,7 +350,8 @@ public sealed partial class CardPipeline(
             if (paid is null) continue;
 
             var net = paid.Sum(b => b.Net);
-            var commission = net - payout.Amount;
+            var deducted = Deductions(payout);
+            var commission = CommissionOf(payout, paid);
             var sales = paid.Sum(b => b.Sales);
 
             if (commission < -0.004m || commission > sales * _options.MaximumCommissionShare)
@@ -386,7 +388,8 @@ public sealed partial class CardPipeline(
                 $"zbiorówki {string.Join(", ", keys)}",
                 "None",
                 $"Prowizja Fiserv: zbiorówki {string.Join(", ", keys)} na {net:N2}, przelew {payout.EntryId} "
-                + $"z {payout.BookedOn:dd.MM.yyyy} na {payout.Amount:N2}.",
+                + $"z {payout.BookedOn:dd.MM.yyyy} na {payout.Amount:N2}"
+                + (deducted > 0.004m ? $", z czego Fiserv potrącił {deducted:N2} na swoje faktury." : "."),
                 string.Empty,
                 string.Empty,
                 Document: null,
@@ -403,6 +406,18 @@ public sealed partial class CardPipeline(
                     "Commission of {Commission:N2} on Fiserv's transfer {Entry} of {Amount:N2} booked {Day:yyyy-MM-dd}: "
                     + "batches {Batches} came to {Net:N2}.",
                     commission, payout.EntryId, payout.Amount, payout.BookedOn, string.Join(", ", keys), net);
+
+                // Said in full, so the line reads on its own: about the deduction alone it looked as
+                // if the transfer had been left unbooked altogether.
+                if (deducted > 0.004m)
+                {
+                    logger.LogInformation(
+                        "Fiserv's transfer {Entry} of {Amount:N2} on {Day:yyyy-MM-dd}: commission of {Commission:N2} on "
+                        + "batches {Batches} booked, but Fiserv also deducted {Deducted:N2} for its own invoices - a "
+                        + "terminal lease, as a rule. That part is not commission and is not booked: it has to be "
+                        + "settled against Polcard's invoice by hand.",
+                        payout.EntryId, payout.Amount, payout.BookedOn, commission, string.Join(", ", keys), deducted);
+                }
             }
         }
 
@@ -457,7 +472,11 @@ public sealed partial class CardPipeline(
                     var run = mine.GetRange(start, length);
 
                     var named = run.All(b => payout.Digits.Contains(b.Batch, StringComparison.Ordinal));
-                    var total = Digits(run.Sum(b => b.Sales));
+
+                    // After refunds: that is the figure Fiserv writes in the title. Sales alone
+                    // never appear there once a batch holds a refund, and every such batch was
+                    // left waiting for a transfer that had long arrived.
+                    var total = Digits(run.Sum(b => b.Net));
 
                     if (named && payout.Digits.Contains(total, StringComparison.Ordinal)) runs.Add(run);
                 }
@@ -469,6 +488,25 @@ public sealed partial class CardPipeline(
 
         return paid;
     }
+
+    /// <summary>
+    /// What Fiserv kept of the batches as commission: what they came to, less what it transferred
+    /// and less what it deducted for anything else.
+    /// </summary>
+    /// <remarks>
+    /// Fiserv takes its own invoices - the terminal lease - out of a transfer as well, and says so
+    /// in the title as a segment of its own, "\P73,80". Left in, that amount passed for commission:
+    /// on a transfer of two terminals, where no single stated commission can be checked against,
+    /// 191,00 would have been booked for a commission of 117,20; on a transfer of one, the sum
+    /// disagreed with the title and nothing was booked at all.
+    /// </remarks>
+    private static decimal CommissionOf(CodPayout payout, IReadOnlyList<CardBatch> paid) =>
+        paid.Sum(b => b.Net) - payout.Amount - Deductions(payout);
+
+    /// <summary>What the transfer's title says Fiserv deducted besides its commission.</summary>
+    private static decimal Deductions(CodPayout payout) =>
+        DeductionInTitle().Matches(payout.Compact)
+            .Sum(m => decimal.Parse(m.Groups["amount"].Value, NumberStyles.Number, CultureInfo.GetCultureInfo("pl-PL")));
 
     /// <summary>
     /// Whether the commission worked out is the one Fiserv states - checked where it can be.
@@ -492,6 +530,9 @@ public sealed partial class CardPipeline(
 
     [GeneratedRegex(@"\\(?<point>\d{8})")]
     private static partial Regex PointInTitle();
+
+    [GeneratedRegex(@"\\P(?<amount>\d{1,9},\d{2})(?![\d,])")]
+    private static partial Regex DeductionInTitle();
 
     // ----------------------------------------------------------------- helpers ---
 

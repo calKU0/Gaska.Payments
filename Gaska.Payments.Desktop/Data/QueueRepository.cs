@@ -1,4 +1,5 @@
 ﻿using System.Data;
+using Gaska.Payments.Domain.Cards;
 using Gaska.Payments.Domain.Model;
 using Gaska.Payments.Erp;
 using Gaska.Payments.Erp.Reads;
@@ -473,8 +474,10 @@ public sealed class QueueRepository(string connectionString, RegisterSettings re
     /// The open documents whose payment notes carry a card terminal's transaction number.
     /// </summary>
     /// <remarks>
-    /// How a card payment is tied to what it paid for: the cashier writes the number the terminal
-    /// printed into the payment's notes. Found this way whoever the document is made out to, the
+    /// How a card payment is tied to what it paid for: the payment's notes name the transaction -
+    /// <c>TID 28526495 NR 5007 …</c>, or the bare number on older documents (with or without leading
+    /// zeros). The entry knows the number only, so a note of any terminal with that number is
+    /// offered. Found this way whoever the document is made out to, the
     /// one-off customer included - who is contractor 0, and so beyond the ordinary lookup. Only
     /// the sales documents and their corrections: purchase invoices paid with a company card
     /// carry numbers in their notes too.
@@ -485,14 +488,21 @@ public sealed class QueueRepository(string connectionString, RegisterSettings re
         var sql = $$"""
             {{DocumentSelect}}
               AND pl.TrP_GIDTyp IN (2033, 2034, 2037, 2041, 2042, 2045)
-              AND RTRIM(pl.TrP_Notatki) = @note
+              AND (RTRIM(pl.TrP_Notatki) = @note
+                   OR TRY_CAST(RTRIM(pl.TrP_Notatki) AS BIGINT) = TRY_CAST(@note AS BIGINT)
+                   OR RTRIM(pl.TrP_Notatki) + ' ' LIKE 'TID % NR ' + @number + ' %')
               AND pl.TrP_Rozliczona IN (0, 2)
               AND pl.TrP_Pozostaje > 0
               AND (@currency = '' OR RTRIM(pl.TrP_Waluta) = @currency)
             ORDER BY pl.TrP_Termin, pl.TrP_GIDNumer
             """;
 
-        return ReadDocumentsAsync(sql, token, ("@note", transactionNumber.Trim()), ("@currency", currency.Trim()));
+        return ReadDocumentsAsync(
+            sql, token,
+            ("@note", transactionNumber.Trim()),
+            // digits only - anything else would be a LIKE pattern, and names no transaction anyway
+            ("@number", transactionNumber.Trim().All(char.IsAsciiDigit) ? CardPaymentNote.Normalize(transactionNumber) : "-"),
+            ("@currency", currency.Trim()));
     }
 
     /// <summary>

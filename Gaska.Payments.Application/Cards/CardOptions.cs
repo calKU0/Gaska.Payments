@@ -53,9 +53,13 @@ public sealed class CardOptions
     public List<string> PayoutRegisters { get; set; } = ["FORPL"];
 
     /// <summary>
-    /// How far back the transfers are looked for, and how long a batch is waited on before its
-    /// transfer is called missing.
+    /// How long a batch is waited on before its transfer is called missing in the log.
     /// </summary>
+    /// <remarks>
+    /// It decides nothing else. Transfers are looked for from the oldest batch still unpaid, however
+    /// old, so a transfer that comes late is paired whenever it comes; this only says when to start
+    /// warning about it. Fiserv pays two days after the batch, four over a weekend.
+    /// </remarks>
     public int PayoutWindowDays { get; set; } = 14;
 
     /// <summary>

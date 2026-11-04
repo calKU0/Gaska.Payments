@@ -1,4 +1,5 @@
-﻿using Gaska.Payments.Domain.Model;
+﻿using Gaska.Payments.Domain.Cards;
+using Gaska.Payments.Domain.Model;
 using Gaska.Payments.Erp;
 
 using Microsoft.Data.SqlClient;
@@ -53,21 +54,23 @@ public sealed class CardStore(IOptions<ErpOptions> erpOptions)
 
     /// <summary>
     /// The terminal payments' documents: receipts and invoices, and their corrections for refunds,
-    /// whose payment notes carry one of the given transaction numbers.
+    /// whose payment notes may name one of the given transactions - to be told apart with
+    /// <see cref="CardPaymentNote"/>.
     /// </summary>
     /// <remarks>
-    /// The cashier types the number the terminal printed into the payment's notes, and that has
-    /// always been the one link between a card payment and what it paid for - the half-automat
-    /// found documents the same way. Purchase documents carry numbers in their notes too (company
-    /// card spending), so the search keeps to the sales types.
+    /// The payment's notes have always been the one link between a card payment and what it paid
+    /// for - the half-automat found documents the same way. They say <c>TID … NR …</c> now, and the
+    /// bare number on older documents (with or without leading zeros). Purchase documents carry
+    /// numbers in their notes too (company card spending), so the search keeps to the sales types.
     /// </remarks>
-    public async Task<IReadOnlyDictionary<string, List<CardDocument>>> FindDocumentsAsync(
+    public async Task<IReadOnlyList<CardDocument>> FindDocumentsAsync(
         IReadOnlyCollection<string> numbers, DateTime from, DateTime to, CancellationToken cancellationToken = default)
     {
-        var found = new Dictionary<string, List<CardDocument>>(StringComparer.Ordinal);
-        if (numbers.Count == 0) return found;
+        var found = new List<CardDocument>();
+        var values = numbers.Select(n => long.TryParse(n.Trim(), out var v) ? v : (long?)null).OfType<long>().Distinct().ToList();
+        if (values.Count == 0) return found;
 
-        var parameters = numbers.Select((_, i) => $"@n{i}").ToArray();
+        var parameters = values.Select((_, i) => $"@n{i}").ToArray();
 
         var sql = $"""
             SELECT RTRIM(pl.TrP_Notatki),
@@ -83,7 +86,8 @@ public sealed class CardStore(IOptions<ErpOptions> erpOptions)
               AND pl.TrP_KntTyp = @contractorType
               AND pl.TrP_Rozliczona = 0
               AND pl.TrP_Pozostaje > 0
-              AND RTRIM(pl.TrP_Notatki) IN ({string.Join(", ", parameters)})
+              AND (RTRIM(pl.TrP_Notatki) LIKE 'TID %'
+                   OR TRY_CAST(RTRIM(pl.TrP_Notatki) AS BIGINT) IN ({string.Join(", ", parameters)}))
             """;
 
         await using var connection = new SqlConnection(_connectionString);
@@ -95,7 +99,7 @@ public sealed class CardStore(IOptions<ErpOptions> erpOptions)
         command.Parameters.AddWithValue("@contractorType", PaymentSettlement.ContractorParty);
 
         var index = 0;
-        foreach (var number in numbers) command.Parameters.AddWithValue(parameters[index++], number);
+        foreach (var value in values) command.Parameters.AddWithValue(parameters[index++], value);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
@@ -106,8 +110,7 @@ public sealed class CardStore(IOptions<ErpOptions> erpOptions)
                 reader.IsDBNull(4) ? string.Empty : reader.GetString(4).Trim(),
                 reader.GetInt32(5), reader.GetDecimal(6), reader.GetDecimal(7), reader.GetInt32(8));
 
-            if (!found.TryGetValue(document.Note, out var list)) found[document.Note] = list = [];
-            list.Add(document);
+            found.Add(document);
         }
 
         return found;
