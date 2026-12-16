@@ -226,6 +226,10 @@ Both touch only entries that are still untouched, and both were agreed with the 
 A WPF application used to settle by hand what the service did not consider certain. Everyone signs
 in with their own ERP operator, so a settlement carries a record of who created it.
 
+![The accounting application: transfers at the top, the customer's open documents below](Screenshots/accounting-application.png)
+
+*All data in the screenshot is made up.*
+
 Its queue is driven by the cash entries in ERP, with the service's proposals joined on from the
 outside - not the other way round. An entry ERP's own import created has no proposal, and that is
 every entry on the card registers; it still has to be visible.
